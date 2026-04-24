@@ -40,7 +40,67 @@ interface AppSettings {
   keyboard_layout: string;
 }
 
-// 安全调用 Tauri invoke
+function generateMockData(): {
+  stats: OverallStats;
+  heatmapData: KeyCount[];
+  hourlyData: HourlyDistribution[];
+  settings: AppSettings;
+} {
+  const commonKeys = [
+    'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ',
+    'KeyK', 'KeyL', 'KeyM', 'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT',
+    'KeyU', 'KeyV', 'KeyW', 'KeyX', 'KeyY', 'KeyZ',
+    'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+    'Space', 'Enter', 'Backspace', 'Tab', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
+    'AltLeft', 'AltRight', 'CapsLock', 'Escape',
+  ];
+
+  const heatmapData: KeyCount[] = commonKeys.map((key) => ({
+    key_name: key,
+    count: Math.floor(Math.random() * 5000) + 100,
+  }));
+
+  const highFreqKeys = ['Space', 'KeyE', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyI', 'KeyN', 'KeyO', 'KeyT'];
+  highFreqKeys.forEach((key) => {
+    const item = heatmapData.find((k) => k.key_name === key);
+    if (item) {
+      item.count = Math.floor(Math.random() * 10000) + 5000;
+    }
+  });
+
+  const currentHour = new Date().getHours();
+  const hourlyData: HourlyDistribution[] = [];
+  for (let i = 0; i <= currentHour; i++) {
+    hourlyData.push({
+      hour: i,
+      key_count: Math.floor(Math.random() * 500) + 50,
+      click_count: Math.floor(Math.random() * 200) + 20,
+    });
+  }
+
+  return {
+    stats: {
+      total_keys: Math.floor(Math.random() * 50000) + 10000,
+      total_clicks: Math.floor(Math.random() * 10000) + 2000,
+      total_distance: Math.floor(Math.random() * 50000) + 10000,
+      active_minutes: Math.floor(Math.random() * 480) + 60,
+      total_sessions: Math.floor(Math.random() * 10) + 1,
+    },
+    heatmapData,
+    hourlyData,
+    settings: {
+      is_recording: true,
+      auto_start: true,
+      minimize_to_tray: false,
+      language: 'zh-CN',
+      color_scheme: 'neon',
+      keyboard_layout: '60%',
+    },
+  };
+}
+
+const mockData = generateMockData();
+
 async function invokeTauri<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
   if (typeof window !== 'undefined' && '__TAURI__' in window) {
     try {
@@ -51,7 +111,21 @@ async function invokeTauri<T>(command: string, args?: Record<string, unknown>): 
       return null;
     }
   }
-  return null;
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  switch (command) {
+    case 'get_today_stats':
+      return mockData.stats as T;
+    case 'get_heatmap_data':
+      return mockData.heatmapData as T;
+    case 'get_hourly_distribution':
+      return mockData.hourlyData as T;
+    case 'get_app_settings':
+      return mockData.settings as T;
+    default:
+      return null;
+  }
 }
 
 // 动画数字组件
