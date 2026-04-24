@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
   Keyboard, MousePointer2, Move, Clock,
@@ -9,6 +9,7 @@ import {
 import { keyLayouts } from '../utils/keyLayout';
 import { getHeatColor, getContrastTextColor } from '../utils/colorUtils';
 import { formatNumber, formatDistance, formatDuration, formatPercent } from '../utils/formatters';
+import { createParticles, createRipple, Particle, Ripple } from '../components/ParticleEffects';
 
 // 后端返回的类型
 interface OverallStats {
@@ -137,7 +138,11 @@ function brightenColor(color: string): string {
 // 键盘热力图
 function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { keyCounts: Record<string, number>; colorScheme?: string; layout?: string }) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set()); // 当前按下的键
+  const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
+  const [particles, setParticles] = useState<Particle[]>([]);
+  const [ripples, setRipples] = useState<Ripple[]>([]);
+  const [is3DView, setIs3DView] = useState(false);
+  const [viewAngle, setViewAngle] = useState({ x: 0, y: 0 });
   const maxCount = useMemo(
     () => Math.max(...Object.values(keyCounts), 1),
     [keyCounts]
@@ -152,7 +157,54 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
   const kbWidth = layoutInfo.width;
   const kbHeight = layoutInfo.height;
 
-  // 监听后端 Tauri 事件实现实时高亮（不使用浏览器 keydown/keyup，避免事件冲突）
+  const getKeyCenter = useCallback((keyName: string) => {
+    const key = keys.find(k => k.key === keyName);
+    if (!key) return null;
+    return {
+      x: key.x + key.width / 2,
+      y: key.y + 23,
+    };
+  }, [keys]);
+
+  const triggerParticleEffect = useCallback((keyName: string) => {
+    const center = getKeyCenter(keyName);
+    if (!center) return;
+
+    const newParticles = createParticles(center.x, center.y, 15, ['#00f5d4', '#f72585', '#fee440']);
+    const newRipple = createRipple(center.x, center.y, '#00f5d4', 60);
+
+    setParticles(prev => [...prev, ...newParticles]);
+    setRipples(prev => [...prev, newRipple]);
+  }, [getKeyCenter]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setParticles(prev => prev
+        .map(p => ({
+          ...p,
+          x: p.x + p.vx,
+          y: p.y + p.vy,
+          vy: p.vy + 0.1,
+          life: p.life - 1 / p.maxLife,
+          alpha: Math.max(0, p.life - 1 / p.maxLife),
+        }))
+        .filter(p => p.life > 0)
+      );
+
+      setRipples(prev => prev
+        .map(r => ({
+          ...r,
+          radius: r.radius + 3,
+          alpha: Math.max(0, r.alpha - 0.025),
+          lineWidth: Math.max(0.5, r.lineWidth - 0.08),
+        }))
+        .filter(r => r.alpha > 0 && r.radius < r.maxRadius)
+      );
+    }, 16);
+
+    return () => clearInterval(interval);
+  }, []);
+
   useEffect(() => {
     let unlistenOn: (() => void) | null = null;
     let unlistenOff: (() => void) | null = null;
@@ -163,6 +215,7 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
           const keyName = event.payload;
           if (keyName) {
             setActiveKeys(prev => new Set(prev).add(keyName));
+            triggerParticleEffect(keyName);
           }
         }).then(fn => { unlistenOn = fn; }).catch(() => {});
 
@@ -183,11 +236,31 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
       if (unlistenOn) unlistenOn();
       if (unlistenOff) unlistenOff();
     };
-  }, []);
+  }, [triggerParticleEffect]);
 
   const hoveredData = hoveredKey
     ? { count: keyCounts[hoveredKey] || 0, percent: formatPercent(keyCounts[hoveredKey] || 0, totalKeys) }
     : null;
+
+  const handleMouseDown = useCallback((keyName: string) => {
+    if (typeof window === 'undefined' || !('__TAURI__' in window)) {
+      setActiveKeys(prev => new Set(prev).add(keyName));
+      triggerParticleEffect(keyName);
+      setTimeout(() => {
+        setActiveKeys(prev => {
+          const next = new Set(prev);
+          next.delete(keyName);
+          return next;
+        });
+      }, 150);
+    }
+  }, [triggerParticleEffect]);
+
+  const keyboardStyle: React.CSSProperties = is3DView ? {
+    transform: `perspective(1000px) rotateX(${viewAngle.x}deg) rotateY(${viewAngle.y}deg)`,
+    transformStyle: 'preserve-3d',
+    transition: 'transform 0.3s ease',
+  } : {};
 
   return (
     <motion.div
@@ -199,27 +272,179 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <h3 style={{ fontSize: 15, fontWeight: 600 }}>键盘热力图</h3>
-        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-          {layoutInfo.name} 布局
-        </span>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            onClick={() => setIs3DView(!is3DView)}
+            style={{
+              padding: '6px 12px',
+              fontSize: 12,
+              background: is3DView ? 'var(--neon-cyan)' : 'var(--bg-tertiary)',
+              color: is3DView ? '#0a0a0f' : 'var(--text-primary)',
+              border: '1px solid var(--border-secondary)',
+              borderRadius: 6,
+              cursor: 'pointer',
+              fontFamily: 'var(--font-ui)',
+              fontWeight: 500,
+              transition: 'all 0.2s ease',
+            }}
+          >
+            {is3DView ? '3D 视角' : '2D 视角'}
+          </button>
+          {is3DView && (
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>旋转:</span>
+              <button
+                onClick={() => setViewAngle(v => ({ ...v, x: Math.max(-30, v.x - 10) }))}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: 10,
+                  background: 'var(--bg-tertiary)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-secondary)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+              >
+                ↑
+              </button>
+              <button
+                onClick={() => setViewAngle(v => ({ ...v, x: Math.min(30, v.x + 10) }))}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: 10,
+                  background: 'var(--bg-tertiary)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-secondary)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+              >
+                ↓
+              </button>
+              <button
+                onClick={() => setViewAngle(v => ({ ...v, y: Math.max(-45, v.y - 10) }))}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: 10,
+                  background: 'var(--bg-tertiary)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-secondary)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+              >
+                ←
+              </button>
+              <button
+                onClick={() => setViewAngle(v => ({ ...v, y: Math.min(45, v.y + 10) }))}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: 10,
+                  background: 'var(--bg-tertiary)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-secondary)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+              >
+                →
+              </button>
+              <button
+                onClick={() => setViewAngle({ x: 0, y: 0 })}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: 10,
+                  background: 'var(--neon-cyan)',
+                  color: '#0a0a0f',
+                  border: 'none',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                  fontWeight: 500,
+                }}
+              >
+                重置
+              </button>
+            </div>
+          )}
+          <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+            {layoutInfo.name} 布局
+          </span>
+        </div>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'center', overflow: 'auto' }}>
+      <div style={{ display: 'flex', justifyContent: 'center', overflow: 'auto', ...keyboardStyle }}>
         <svg
           width={kbWidth + 20}
           height={kbHeight + 20}
           viewBox={`-10 -10 ${kbWidth + 20} ${kbHeight + 20}`}
           style={{ maxWidth: '100%' }}
         >
+          {is3DView && (
+            <defs>
+              <filter id="key-shadow" x="-50%" y="-50%" width="200%" height="200%">
+                <feDropShadow dx="0" dy="3" stdDeviation="3" floodColor="#000" floodOpacity="0.5" />
+              </filter>
+            </defs>
+          )}
+
+          {ripples.map((ripple) => (
+            <circle
+              key={`ripple-${ripple.id}-${ripple.radius}`}
+              cx={ripple.x}
+              cy={ripple.y}
+              r={ripple.radius}
+              fill="none"
+              stroke={ripple.color}
+              strokeWidth={ripple.lineWidth}
+              opacity={ripple.alpha}
+            />
+          ))}
+
+          {particles.map((particle) => (
+            <circle
+              key={`particle-${particle.id}-${particle.x}-${particle.y}`}
+              cx={particle.x}
+              cy={particle.y}
+              r={particle.size * particle.alpha}
+              fill={particle.color}
+              opacity={particle.alpha}
+            />
+          ))}
+
           {keys.map((k) => {
             const count = keyCounts[k.key] || 0;
             const color = getHeatColor(count, maxCount, colorScheme as any);
             const textColor = getContrastTextColor(color);
             const isHovered = hoveredKey === k.key;
             const isActive = activeKeys.has(k.key);
+            const keyDepth = isActive ? 2 : (is3DView ? 8 : 0);
 
             return (
               <g key={k.key} style={{ transition: 'all 0.1s ease' }}>
+                {is3DView && (
+                  <>
+                    <rect
+                      x={k.x}
+                      y={k.y + keyDepth}
+                      width={k.width}
+                      height={46}
+                      rx={6}
+                      fill="#0a0a0f"
+                      opacity={0.6}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <rect
+                      x={k.x}
+                      y={k.y + keyDepth}
+                      width={k.width}
+                      height={keyDepth}
+                      rx={0}
+                      fill={isActive ? brightenColor(color) : color}
+                      opacity={0.8}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  </>
+                )}
                 <rect
                   x={k.x}
                   y={k.y}
@@ -232,10 +457,12 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
                   style={{
                     cursor: 'pointer',
                     transition: 'all 0.1s ease',
-                    filter: isActive ? 'drop-shadow(0 0 8px rgba(0, 245, 212, 0.6))' : 'none',
+                    filter: isActive ? 'drop-shadow(0 0 8px rgba(0, 245, 212, 0.6))' : (is3DView ? 'url(#key-shadow)' : 'none'),
+                    transform: isActive ? 'translateY(2px)' : 'none',
                   }}
                   onMouseEnter={() => setHoveredKey(k.key)}
                   onMouseLeave={() => setHoveredKey(null)}
+                  onMouseDown={() => handleMouseDown(k.key)}
                 />
                 <text
                   x={k.x + k.width / 2}
@@ -246,7 +473,11 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
                   fontSize={k.width > 80 ? 11 : 12}
                   fontFamily="var(--font-mono)"
                   fontWeight={500}
-                  style={{ pointerEvents: 'none' }}
+                  style={{ 
+                    pointerEvents: 'none',
+                    transform: isActive ? 'translateY(2px)' : 'none',
+                    transition: 'transform 0.1s ease',
+                  }}
                 >
                   {k.label}
                 </text>
@@ -260,7 +491,11 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
                     fontSize={9}
                     fontFamily="var(--font-mono)"
                     opacity={0.8}
-                    style={{ pointerEvents: 'none' }}
+                    style={{ 
+                      pointerEvents: 'none',
+                      transform: isActive ? 'translateY(2px)' : 'none',
+                      transition: 'transform 0.1s ease',
+                    }}
                   >
                     {count}
                   </text>
@@ -271,7 +506,6 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
         </svg>
       </div>
 
-      {/* 悬停提示 */}
       {hoveredKey && hoveredData && (
         <div
           style={{
@@ -299,7 +533,6 @@ function KeyboardHeatmap({ keyCounts, colorScheme = 'neon', layout = '60%' }: { 
         </div>
       )}
 
-      {/* 颜色图例 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, justifyContent: 'center' }}>
         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>低频</span>
         <div style={{ display: 'flex', gap: 2 }}>
